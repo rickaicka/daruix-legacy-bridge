@@ -1,0 +1,42 @@
+--- a/app/legacy/repository.py
++++ b/app/legacy/repository.py
+@@ -472,7 +472,7 @@
+                 if not raw:
+                     raise ValueError(f"OC legada da {pc_code} sem número; conciliação bloqueada.")
+                 # O formato físico deve ser validado em produção. Aceitamos
+-                # o sufixo 1-999 ou o código inteiro PC(5)+sufixo(3).
++                # o sufixo histórico 0-999 ou o código inteiro PC(5)+sufixo(3).
+                 if not raw.isdecimal():
+                     raise ValueError(f"Número legado inválido na {pc_code}; conciliação bloqueada.")
+                 if len(raw) == 8 and raw.startswith(pc_code[2:]):
+@@ -481,8 +481,7 @@
+                     sequence = int(raw)
+                 else:
+                     raise ValueError(f"Formato inesperado de OC na {pc_code}; conciliação bloqueada.")
+-                if not 1 <= sequence <= 999:
+-                    raise ValueError(f"Sufixo inválido de OC na {pc_code}; conciliação bloqueada.")
++                # Um registro histórico 000 conta como encontrado. O Hub emite a partir de 001.
+                 maximum = max(maximum, sequence)
+         return {
+             "pc": pc_code,
+--- a/tests/test_purchase_order_sequence.py
++++ b/tests/test_purchase_order_sequence.py
+@@ -46,3 +46,18 @@
+ def test_malformed_legacy_number_blocks():
+     with pytest.raises(ValueError):
+         repository([{'ordemDeCompraPC':'PC26105', 'ordemDeCompraNumero':'X'}]).last_purchase_order_sequence('PC26105')
++
++
++@pytest.mark.parametrize("zero", [0, "00", "000", "21071000"])
++def test_historical_zero_is_counted_without_masking_later_orders(zero):
++    row = {"ordemDeCompraPC": "PC21071", "ordemDeCompraNumero": zero}
++    result = repository([row]).last_purchase_order_sequence("PC21071")
++    assert result["found"] and result["matched_orders"] == 1 and result["last_suffix"] == 0
++    later = dict(row, ordemDeCompraNumero="21071027")
++    assert repository([later, row]).last_purchase_order_sequence("PC21071")["last_suffix"] == 27
++
++
++@pytest.mark.parametrize("number", ["", "1000", "22071000", "-1"])
++def test_ambiguous_number_still_blocks(number):
++    with pytest.raises(ValueError):
++        repository([{"ordemDeCompraPC": "PC21071", "ordemDeCompraNumero": number}]).last_purchase_order_sequence("PC21071")
