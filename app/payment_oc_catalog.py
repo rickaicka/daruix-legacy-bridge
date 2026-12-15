@@ -1,6 +1,5 @@
 """Read-only OC references for payment requests; independent of OC numbering."""
 import logging
-import re
 
 import jpype
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,19 +11,16 @@ from app.security import require_service_auth
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_service_auth)])
-TABLE = 'tblOrdemDeCompra'
-FIELDS = ('ordemDeCompraId', 'ordemDeCompraPC', 'ordemDeCompraNumero',
-          'ordemDeCompraFornecedor', 'ordemDeCompraCancelada')
+# This is the fiscal source used by T_Nota Fiscal.codreq in the SGO.
+TABLE = 'Requisi\u00e7\u00e3o de Mat'
+FIELDS = ('codigo', 'pc', 'fornec', 'cancel')
 
 
-def reference_code(pc, number):
-    # Same full-code convention used by the existing OC sequence integration.
-    # Keep other historical numbers verbatim; never invent an OC sequence.
+def reference_code(number):
+    # codigo is already the actual OC reference, not a per-PC sequence.
     raw = text(number)
-    if not raw.isascii() or not raw.isdecimal():
+    if not raw.isascii() or not raw.isdecimal() or int(raw) <= 0:
         return None
-    if re.fullmatch(r'PC[0-9]{5}', pc) and len(raw) <= 3:
-        return pc[2:] + raw.zfill(3)
     return raw
 
 
@@ -45,17 +41,21 @@ def catalog_rows(table, pc):
     if not set(FIELDS).issubset(columns):
         raise LegacyDatabaseUnavailable('Estrutura de OCs legadas incompatível.')
     items = []
+    seen = set()
     for row in projected_rows(table):
-        if text(row.get('ordemDeCompraPC')).upper() != pc:
+        if text(row.get('pc')).upper() != pc:
             continue
-        code = reference_code(pc, row.get('ordemDeCompraNumero'))
-        identifier = row.get('ordemDeCompraId')
-        if code is None or identifier is None:
+        code = reference_code(row.get('codigo'))
+        if code is None:
             continue
-        items.append({'legacy_id': int(identifier), 'pc': pc, 'code': code,
-                      'legacy_number': text(row.get('ordemDeCompraNumero')),
-                      'supplier_name': text(row.get('ordemDeCompraFornecedor')),
-                      'cancelled': bool(row.get('ordemDeCompraCancelada'))})
+        identifier = int(code)
+        if identifier in seen:
+            raise LegacyDatabaseUnavailable('Código de OC legado duplicado no PC.')
+        seen.add(identifier)
+        items.append({'legacy_id': identifier, 'pc': pc, 'code': code,
+                      'legacy_number': code,
+                      'supplier_name': text(row.get('fornec')),
+                      'cancelled': bool(row.get('cancel'))})
     return sorted(items, key=lambda row: (row['code'], row['legacy_id']))
 
 
