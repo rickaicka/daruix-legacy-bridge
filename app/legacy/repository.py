@@ -472,7 +472,7 @@ class LegacyRepository:
                 if not raw:
                     raise ValueError(f"OC legada da {pc_code} sem número; conciliação bloqueada.")
                 # O formato físico deve ser validado em produção. Aceitamos
-                # o sufixo 1-999 ou o código inteiro PC(5)+sufixo(3).
+                # o sufixo histórico 0-999 ou o código inteiro PC(5)+sufixo(3).
                 if not raw.isdecimal():
                     raise ValueError(f"Número legado inválido na {pc_code}; conciliação bloqueada.")
                 if len(raw) == 8 and raw.startswith(pc_code[2:]):
@@ -481,8 +481,7 @@ class LegacyRepository:
                     sequence = int(raw)
                 else:
                     raise ValueError(f"Formato inesperado de OC na {pc_code}; conciliação bloqueada.")
-                if not 1 <= sequence <= 999:
-                    raise ValueError(f"Sufixo inválido de OC na {pc_code}; conciliação bloqueada.")
+                # Um registro histórico 000 conta como encontrado. O Hub emite a partir de 001.
                 maximum = max(maximum, sequence)
         return {
             "pc": pc_code,
