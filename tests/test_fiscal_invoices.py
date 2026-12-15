@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from app.config import Settings, get_settings
 from app.dependencies import get_repository
-from app.fiscal_invoices import OC_TABLE, NF_TABLE, OC_FIELDS, NF_FIELDS, read_invoices
+from app.fiscal_invoices import OC_TABLE, NF_TABLE, OC_FIELDS, NF_FIELDS, read_invoices, indexed_rows
 from app.legacy.connection import LegacyDatabaseUnavailable
 from app.main import app
 
@@ -38,13 +38,16 @@ def fixture_db(monkeypatch, *, orders=None, invoices=None, missing_field=None):
         table.getColumns.return_value = [type('Col', (), {'getName': lambda self, n=n: n})()
                                            for n in fields if n != missing_field]
         tables[name] = table
-        rows_by_table[table] = (fields, rows)
+        rows_by_table[table] = (name, fields, rows)
     db.getTable.side_effect = tables.get
-    def projected(table, fields):
-        expected, rows = rows_by_table[table]
+    def indexed(table, fields, index_name, key_field, oc_code):
+        name, expected, rows = rows_by_table[table]
         assert fields == expected
+        assert (index_name, key_field) == (('PrimaryKey', 'codigo') if name == OC_TABLE
+                                           else ('codreq', 'codreq'))
+        assert oc_code > 0
         return iter(rows)
-    monkeypatch.setattr('app.fiscal_invoices.projected_rows', projected)
+    monkeypatch.setattr('app.fiscal_invoices.indexed_rows', indexed)
     return db
 
 
@@ -130,3 +133,51 @@ def test_service_auth_and_get_only(monkeypatch):
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(overrides)
+
+
+@pytest.mark.parametrize('index_name,key_field,unique', [
+    ('PrimaryKey', 'codigo', True), ('codreq', 'codreq', False),
+])
+def test_indexed_rows_bounds_and_projection(monkeypatch, index_name, key_field, unique):
+    table = MagicMock()
+    index = MagicMock()
+    index.getName.return_value = index_name
+    index.getColumns.return_value = [MagicMock()]
+    index.getColumns.return_value[0].getName.return_value = key_field
+    index.isUnique.return_value = unique
+    table.getIndexes.return_value = [index]
+    builder = index.newCursor.return_value
+    for method in ('setStartEntry', 'setEndEntry', 'setStartRowInclusive', 'setEndRowInclusive'):
+        getattr(builder, method).return_value = builder
+    cursor = builder.toCursor.return_value
+    rows = [{key_field: 25017001}, {key_field: 25017001}]
+    cursor.getNextRow.side_effect = [*rows, None]
+    columns = MagicMock()
+    classes = {'java.util.ArrayList': lambda: columns, 'java.lang.Integer': int}
+    monkeypatch.setattr('app.fiscal_invoices.jpype.JClass', classes.__getitem__)
+    assert list(indexed_rows(table, (key_field, 'pc'), index_name, key_field, 25017001)) == rows
+    assert builder.method_calls == [call.setStartEntry(25017001), call.setEndEntry(25017001),
+                                    call.setStartRowInclusive(True), call.setEndRowInclusive(True),
+                                    call.toCursor()]
+    assert columns.add.call_args_list == [call(key_field), call('pc')]
+    assert cursor.getNextRow.call_args_list == [call(columns)] * 3
+    table.newCursor.assert_not_called()
+
+
+@pytest.mark.parametrize('index_name,fields,unique', [
+    ('wrong', ['codigo'], True), ('PrimaryKey', ['NUM'], True),
+    ('PrimaryKey', ['codigo', 'pc'], True), ('PrimaryKey', ['codigo'], False),
+])
+def test_missing_or_incompatible_index_fails_closed(index_name, fields, unique):
+    table = MagicMock()
+    index = MagicMock()
+    index.getName.return_value = index_name
+    index.getColumns.return_value = [MagicMock() for _ in fields]
+    for column, name in zip(index.getColumns.return_value, fields):
+        column.getName.return_value = name
+    index.isUnique.return_value = unique
+    table.getIndexes.return_value = [index]
+    with pytest.raises(LegacyDatabaseUnavailable):
+        list(indexed_rows(table, OC_FIELDS, 'PrimaryKey', 'codigo', 25017001))
+    index.newCursor.assert_not_called()
+    table.newCursor.assert_not_called()

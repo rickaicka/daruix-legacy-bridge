@@ -63,11 +63,25 @@ def checked_table(database, name, fields):
     return table
 
 
-def projected_rows(table, fields):
+def indexed_rows(table, fields, index_name, key_field, oc_code):
+    # Only use the verified Access indexes. Do not silently fall back to
+    # scanning the full fiscal table if an index disappears or changes.
+    index = next((i for i in table.getIndexes()
+                  if str(i.getName()) == index_name), None)
+    if index is None or [str(c.getName()) for c in index.getColumns()] != [key_field]:
+        raise LegacyDatabaseUnavailable('Índice fiscal legado indisponível ou incompatível.')
+    if key_field == 'codigo' and not bool(index.isUnique()):
+        raise LegacyDatabaseUnavailable('Índice de OC legado não é único.')
     cols = jpype.JClass('java.util.ArrayList')()
     for field in fields:
         cols.add(field)
-    cursor = table.newCursor().toCursor()
+    key = jpype.JClass('java.lang.Integer')(oc_code)
+    cursor = (index.newCursor()
+              .setStartEntry(key)
+              .setEndEntry(key)
+              .setStartRowInclusive(True)
+              .setEndRowInclusive(True)
+              .toCursor())
     while True:
         row = cursor.getNextRow(cols)
         if row is None:
@@ -78,7 +92,7 @@ def projected_rows(table, fields):
 def read_invoices(database, pc, oc_code, after_id, limit):
     oc_table = checked_table(database, OC_TABLE, OC_FIELDS)
     order = None
-    for row in projected_rows(oc_table, OC_FIELDS):
+    for row in indexed_rows(oc_table, OC_FIELDS, "PrimaryKey", "codigo", oc_code):
         if row.get('codigo') is None or int(row.get('codigo')) != oc_code:
             continue
         if order is not None:
@@ -91,7 +105,7 @@ def read_invoices(database, pc, oc_code, after_id, limit):
     table = checked_table(database, NF_TABLE, NF_FIELDS)
     items = []
     seen = set()
-    for row in projected_rows(table, NF_FIELDS):
+    for row in indexed_rows(table, NF_FIELDS, "codreq", "codreq", oc_code):
         if row.get('codreq') is None or int(row.get('codreq')) != oc_code:
             continue
         if text(row.get('pc')).upper() != pc:
