@@ -101,7 +101,10 @@ def read_invoices(database, pc, oc_code, after_id, limit):
     if order is None or text(order['pc']).upper() != pc:
         raise HTTPException(404, 'OC não localizada no PC informado.')
     order['pc'] = pc
+    return read_invoice_page(database, order, pc, oc_code, after_id, limit)
 
+
+def read_invoice_page(database, order, pc, oc_code, after_id, limit):
     table = checked_table(database, NF_TABLE, NF_FIELDS)
     items = []
     seen = set()
