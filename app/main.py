@@ -21,6 +21,7 @@ from app.schemas import (
     WorkResponse,
 )
 from app.security import require_service_auth
+from app.payment_orders import router as payment_orders_router
 
 app = FastAPI(
     title="Daruix Legacy Bridge",
@@ -28,6 +29,9 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
 )
+
+
+app.include_router(payment_orders_router)
 
 
 @app.exception_handler(LegacyDatabaseUnavailable)

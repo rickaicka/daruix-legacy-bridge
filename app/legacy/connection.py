@@ -23,11 +23,12 @@ class AccessConnectionFactory:
 
     _jvm_lock = Lock()
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, database_path: Path | None = None):
         self.settings = settings
+        self.database_path = database_path
 
     def validate(self) -> Path:
-        path = self.settings.legacy_db_path.resolve()
+        path = (self.database_path if self.database_path is not None else self.settings.legacy_db_path).resolve()
 
         if not path.is_file():
             raise LegacyDatabaseUnavailable(
